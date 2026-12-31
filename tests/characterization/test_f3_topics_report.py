@@ -1,34 +1,43 @@
-"""F3: POST /reports/topics.
+import time
 
-Periodos pequenos, para a requisicao caber folgada nos 30 s da borda:
-- 2026-08-01 a 2026-08-01: 137 tickets, 1 lote de ate 150.
-- 2026-08-01 a 2026-08-02: 274 tickets, 2 lotes (150 + 124), somados na aplicacao.
-"""
+from conftest import EDGE_URL, load_expected, summarize
 
-from conftest import load_expected, summarize
 
 PATH = "/reports/topics"
 
 
-def assert_report_consistent(report: dict) -> None:
-    assert sum(t["count"] for t in report["topics"]) == report["total_tickets"]
-    assert [(-t["count"], t["topic"]) for t in report["topics"]] == sorted(
-        (-t["count"], t["topic"]) for t in report["topics"])
-    assert all(1 <= len(t["examples"]) <= 3 for t in report["topics"])
+def completed(http, response, limit=60):
+    assert response.status_code == 202
+    assert response.headers["retry-after"] == "1"
+    location = response.headers["location"]
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        status = http.get(EDGE_URL + location)
+        if status.status_code == 303:
+            result = http.get(EDGE_URL + status.headers["location"])
+            assert result.status_code == 200
+            return result.json()
+        assert status.status_code == 200
+        assert status.json()["state"] in ("pending", "running"), status.text
+        time.sleep(0.25)
+    raise AssertionError("relatório não terminou")
 
 
-def test_relatorio_de_um_dia_um_lote(edge, admin):
+def assert_report_consistent(report):
+    assert sum(item["count"] for item in report["topics"]) == report["total_tickets"]
+    assert [(-item["count"], item["topic"]) for item in report["topics"]] == sorted(
+        (-item["count"], item["topic"]) for item in report["topics"])
+    assert all(1 <= len(item["examples"]) <= 3 for item in report["topics"])
+
+
+def test_relatorio_de_um_dia_um_lote(edge, admin, http):
     expected = load_expected("f3_2026-08-01.json")
-
     response = edge(PATH, {"start": "2026-08-01", "end": "2026-08-01"})
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/json"
-    assert response.json() == expected
-    assert expected["total_tickets"] == 137
-    assert len(expected["topics"]) == 15
-    assert_report_consistent(response.json())
-
+    result = completed(http, response)
+    assert result == expected
+    assert result["total_tickets"] == 137
+    assert len(result["topics"]) == 15
+    assert_report_consistent(result)
     calls = admin.calls()
     assert summarize(calls) == [("topics", 200)]
     assert calls[0]["provider"] == "anthropic"
@@ -37,36 +46,28 @@ def test_relatorio_de_um_dia_um_lote(edge, admin):
     assert calls[0]["input_tokens"] == 6132
 
 
-def test_relatorio_de_dois_dias_soma_dois_lotes(edge, admin):
+def test_relatorio_de_dois_dias_soma_dois_lotes(edge, admin, http):
     expected = load_expected("f3_2026-08-01_to_02.json")
-
     response = edge(PATH, {"start": "2026-08-01", "end": "2026-08-02"})
-
-    assert response.status_code == 200
-    assert response.json() == expected
-    assert expected["total_tickets"] == 274
-    assert_report_consistent(response.json())
-
-    # Lotes sequenciais de 150 e 124 tickets, um depois do outro.
+    result = completed(http, response)
+    assert result == expected
+    assert result["total_tickets"] == 274
+    assert_report_consistent(result)
     calls = admin.calls()
     assert summarize(calls) == [("topics", 200), ("topics", 200)]
-    assert [c["input_tokens"] for c in calls] == [6711, 5492]
-    assert all(c["provider"] == "anthropic" and c["model"].endswith("-large") for c in calls)
+    assert [call["input_tokens"] for call in calls] == [6711, 5492]
+    assert all(call["provider"] == "anthropic" and call["model"].endswith("-large") for call in calls)
 
 
-def test_periodo_sem_tickets_nao_chama_o_provider(edge, admin):
+def test_periodo_sem_tickets_nao_chama_o_provider(edge, admin, http):
     response = edge(PATH, {"start": "2026-09-01", "end": "2026-09-01"})
-
-    assert response.status_code == 200
-    assert response.json() == {"start": "2026-09-01", "end": "2026-09-01", "total_tickets": 0, "topics": []}
+    result = completed(http, response)
+    assert result == {"start": "2026-09-01", "end": "2026-09-01", "total_tickets": 0, "topics": []}
     assert admin.calls() == []
 
 
-# ---------- erros de entrada ----------
-
 def test_erro_data_inicial_maior_que_a_final(edge, admin):
     response = edge(PATH, {"start": "2026-08-10", "end": "2026-08-01"})
-
     assert response.status_code == 422
     assert response.json() == {"detail": "A data inicial é posterior à data final"}
     assert admin.calls() == []
@@ -74,7 +75,6 @@ def test_erro_data_inicial_maior_que_a_final(edge, admin):
 
 def test_erro_campo_end_faltando(edge, admin):
     response = edge(PATH, {"start": "2026-08-10"})
-
     assert response.status_code == 422
     assert response.json() == {"detail": [
         {"type": "missing", "loc": ["body", "end"], "msg": "Field required", "input": {"start": "2026-08-10"}}]}
@@ -83,7 +83,6 @@ def test_erro_campo_end_faltando(edge, admin):
 
 def test_erro_data_invalida(edge, admin):
     response = edge(PATH, {"start": "nao-e-data", "end": "2026-08-01"})
-
     assert response.status_code == 422
     assert response.json() == {"detail": [
         {"type": "date_from_datetime_parsing", "loc": ["body", "start"],

@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import Protocol
 
 
@@ -10,7 +11,7 @@ class ExtractionCapability(Protocol):
 
 
 class SuggestionCapability(Protocol):
-    def suggest(self, text: str) -> str: ...
+    def suggest(self, text: str) -> Iterator[str]: ...
 
 
 class TopicsCapability(Protocol):

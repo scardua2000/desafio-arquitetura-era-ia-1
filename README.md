@@ -154,11 +154,11 @@ O [ADR de fallback](docs/adr/0003-politica-fallback.md) registra a decisão e a 
 | Feature | Resposta na borda | Chamadas observadas no provider |
 |---|---|---|
 | F1 | 200 classificação via mini OpenAI | 2 large primário + 2 large alternativo + 1 mini |
-| F2 | 200 sugestão mais curta via mini Anthropic; atendente revisa | 2 + 2 + 1 |
-| F3 | 200 relatório via mini Anthropic | 2 + 2 + 1 por lote |
+| F2 | 200 SSE, sugestão mais curta via mini Anthropic; atendente revisa | 2 + 2 + 1 |
+| F3 | 202, depois resultado via mini Anthropic | 2 + 2 + 1 por lote |
 | F4 | 503 `{"detail":"Capacidade de IA indisponível"}`; mini proibido | 2 + 2 |
 
-Com o primário em `error_500`, os quatro testes verificam 2 falhas no primário e sucesso no outro large. Com timeout do primário da F1, a execução observada foi 200 em 7,39 s, com 2 chamadas pendentes no primário e 1 sucesso no alternativo; o provider pode continuar processando após o timeout. Todos os cenários restauram `/admin/reset`. A suíte atualizada passou 57/57; os testes entre as duas tags permanecem idênticos.
+Com o primário em `error_500`, os quatro testes verificam 2 falhas no primário e sucesso no outro large. Com timeout do primário, F1 e F4 responderam 200 em 7,34 s e 7,31 s; o provider pode continuar processando após o timeout. Os testes entre as duas tags permanecem idênticos.
 
 Para demonstrar a troca **somente da configuração** e reiniciar apenas o gateway:
 
@@ -167,6 +167,16 @@ python gateway/switch_model_demo.py
 ```
 
 O roteiro altera temporariamente o modelo primário de classificação e seus preços no YAML, reinicia só o gateway, confirma `gpt-fake-mini` em `/admin/calls` e compara ID e horário de início da app. Por fim restaura a configuração e reinicia o gateway; não faz rebuild nem reinicia a app. Execute isoladamente: ele altera o estado global de falhas e chamadas do provider.
+
+## Modos de execução
+
+O [ADR único](docs/adr/0004-modos-execucao.md) registra F1 e F4 síncronos, F2 em streaming e F3 assíncrono. Os tempos abaixo foram medidos pela borda local com provider normal; variam com a máquina.
+
+- F1: JSON 200 em 1,16 s; F4: JSON 200 em 1,11 s.
+- F2: `POST /tickets/reply-suggestion` devolve `text/event-stream`: eventos `data: {"chunk":"..."}`, `event: end` com `ticket_id` ou `event: error` com `ticket_id` e `message`. Primeiro trecho em 1,09 s e fim em 16,53 s. Em `midstream_error`, houve trechos e erro terminal em 4,67 s. `X-Accel-Buffering: no` evita buffering da borda; comentários `: keepalive` mantêm a conexão ativa enquanto se aguarda.
+- F3: `POST /reports/topics` devolve 202 com `Location` e `Retry-After`; consultar o endereço até 303 para `/result`, ou estado `failed` com motivo. O mês 2026-08-01 a 2026-08-31 aceitou em menos de 1 s e terminou com 5.000 tickets e 34 chamadas produtoras. Com ambos providers em 500, novo job chegou a `failed` em 2,91 s. Estado e fila são em memória, locais a um processo e perdidos no reinício.
+
+A métrica atual é [main.csv](metrics/results/main.csv), com [gráfico](metrics/results/main.svg); só `schemas` permanece na zona de dor e é exceção documentada.
 
 ## Como rodar
 
@@ -200,7 +210,7 @@ pytest tests/characterization
 ```
 
 - A saída lista cada item (`PASSED`/`FAILED`), e o processo termina com exit code diferente de zero se qualquer item falhar.
-- Duração observada: 136 s para 57 testes, incluindo cenários de falha; nenhum item pede o mês inteiro.
+- Duração observada: 188 s para 61 testes, incluindo cenários de falha; a prova mensal é separada.
 - Variáveis opcionais: `EDGE_URL` (padrão `http://localhost:8000`) e `PROVIDER_ADMIN_URL` (padrão `http://localhost:8090`).
 - Os testes `provider_failure` da main verificam a nova política de fallback e o timeout da F1; as tags preservam o comportamento histórico sem fallback.
 
@@ -209,10 +219,10 @@ O que a suíte fixa, por feature:
 | Arquivo | Itens | O que fixa |
 |---|---|---|
 | `test_f1_classification.py` | 12 casos de categoria e prioridade, `ticket_id` ecoado, campo extra ignorado, 6 erros de entrada | Corpo `{ticket_id, category, priority}`; chamada `classify` única na openai em modelo `large`; erros 422 do FastAPI com corpo completo (campo faltando, tipo errado, vazio, corpo vazio, JSON inválido) |
-| `test_f2_suggestion.py` | Texto completo de `delivery`, 4 categorias por hash e estrutura, 2 erros de entrada | Corpo `{ticket_id, suggestion}` único em `application/json` com `Content-Length`; texto exato (sha256, 606 tokens, 25 a 30 parágrafos, abertura e fecho) |
-| `test_f3_topics_report.py` | 1 dia (1 lote), 2 dias (2 lotes), período sem tickets, 3 erros de entrada | `total_tickets`, temas, contagens e exemplos exatos; soma dos lotes de 150 e 124 tickets; `start > end` responde 422 com `detail` em texto; período vazio não chama o provider |
+| `test_f2_suggestion.py` | Texto completo, 4 categorias, latência e erros de entrada | SSE, texto concatenado exato, evento final e primeiro trecho antes de 1,5 s |
+| `test_f3_topics_report.py` | 1 dia, 2 dias, período vazio e erros de entrada | 202, polling, 303 e resultado com totais e temas exatos; datas inválidas continuam 422 |
 | `test_f4_extraction.py` | 10 casos de `order_number` e `product`, 3 erros de entrada | Corpo `{ticket_id, order_number, product}`, incluindo comportamentos ruins da v1 (por exemplo "pedido n 654321" vira `null`) |
-| `test_provider_failure.py` | 4 falhas do primário, 4 falhas dos dois large, timeout e esgotamento | 2 tentativas por destino, fallback técnico ou mini conforme a política, 503 na extração sem large e timeout da F1 abaixo de 15 s |
+| `test_provider_failure.py` | Falhas por feature, timeouts, erro de stream e job failed | Fallback, erro terminal SSE, `failed` de job e timeouts de F1/F4 abaixo de 15 s |
 | `test_health.py` | 1 | `GET /health` pela borda |
 
 Os valores esperados de F2 e F3 ficam em `tests/characterization/expected/`.
