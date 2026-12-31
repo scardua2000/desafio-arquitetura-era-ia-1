@@ -2,7 +2,7 @@
 
 Resolução do desafio "Da integração frágil à arquitetura resiliente: IA em produção num helpdesk" (MBA Full Cycle). O enunciado original continua no repositório base: https://github.com/devfullcycle/desafio-arquitetura-era-ia-1.
 
-> **Estado deste commit (tag `v1-coupled`):** a aplicação `app/` é exatamente a recebida, acompanhada do diagnóstico e da suíte de caracterização. As demais seções obrigatórias (visão geral final, métrica, tabelas de capacidades e de fallback, fluxos, troca de modelo, governança e mapa de decisões) entram no fechamento, conforme cada etapa for concluída.
+> **Estado:** a aplicação `app/` permanece exatamente como na tag `v1-coupled`, acompanhada do diagnóstico, da suíte de caracterização e da métrica da v1. As demais seções obrigatórias (visão geral final, tabelas de capacidades e de fallback, fluxos, troca de modelo, governança e mapa de decisões) entram no fechamento, conforme cada etapa for concluída.
 
 ## Visão geral
 
@@ -102,6 +102,40 @@ Evidência para a futura decisão de fallback com modelo fraco (1.000 tickets re
 | `topics` | Idêntico em um lote de 150 tickets (mesmos temas, contagens e exemplos); só o tempo muda (2,7 s contra 9,9 s) |
 | `suggest` | Mesmo padrão, porém mais curto: 1.066 caracteres e 267 tokens, contra 2.424 e 606 (12 contra 25 parágrafos) |
 | `extract` | **Degrada:** 306 de 1.000 saídas diferem do `large` (30,6%). O `order_number` sai errado em 137 tickets (13,7%), exatamente os que citam "nota fiscal NNNNNN" antes do pedido, porque o `mini` pega o primeiro número de 6 dígitos. O `product` vem sempre `null` (o `large` achou produto em 195). O formato `#NNNNNN` continua válido, então a validação de `extraction.py:15` não detecta o erro |
+
+## Métrica de acoplamento da v1
+
+O script em [`metrics/measure.py`](metrics/measure.py) analisa a árvore sintática, sem importar nem executar a aplicação. Cada `.py`, inclusive em subpastas e exceto `__init__.py`, é um componente identificado pelo caminho pontuado a partir de `helpdesk`. Uma aresta conta uma única vez por par de módulos distintos, mesmo com vários imports; imports relativos e absolutos são resolvidos apenas entre os componentes encontrados. Imports externos, indiretos, dinâmicos, autorreferências e código em `__init__.py` não entram. Todas as declarações de classe são contadas, inclusive aninhadas; uma classe é abstrata nesta régua quando herda diretamente `typing.Protocol` ou `abc.ABC`, inclusive com alias ou parâmetro genérico.
+
+Para cada componente, `Ca` é o número de importadores internos distintos e `Ce` o de componentes internos importados; `I = Ce/(Ce+Ca)` (zero se isolado), `A = classes abstratas/classes` (zero sem classes), `D = |A+I-1|`. O cálculo usa valores não arredondados e a apresentação tem duas casas. Zero classes não implica que o módulo tenha sido concebido como concreto ou deva receber uma abstração artificial.
+
+Resultado: [`v1-coupled.csv`](metrics/results/v1-coupled.csv) e [gráfico SVG](metrics/results/v1-coupled.svg). O gráfico mostra I no eixo horizontal, A no vertical e a Main Sequence `A+I=1`; as áreas coloridas são uma convenção visual de quadrantes: dor quando `I < 0,5` e `A < 0,5`, inutilidade quando `I > 0,5` e `A > 0,5`. A borda `0,5` não pertence a nenhuma das duas. A distância não é, por si, uma avaliação de qualidade.
+
+Na v1, `config` e `schemas` estão em `(0,00; 0,00)` e `llm` em `(0,20; 0,00)`, na zona de dor: muitos dependentes em relação às dependências e nenhuma classe abstrata pela régua. `tickets` está na borda `(0,50; 0,00)`. Todos os módulos têm A zero; não há componentes na zona de inutilidade. A sobreposição de pontos é indicada por números e legenda no SVG.
+
+Conferência manual (arestas distintas):
+
+- `config`: importado por `classification`, `extraction`, `llm`, `report`, `suggestion` e `tickets`; importa apenas `os`. Ca=6, Ce=0, I=0/6=0, A=0 (sem classes), D=1.
+- `schemas`: importado por `classification`, `extraction`, `main`, `report` e `suggestion`; seus imports são externos. Ca=5, Ce=0, I=0/5=0, A=0/7=0 (sete modelos `BaseModel`), D=1.
+- `llm`: importado por `classification`, `extraction`, `report` e `suggestion`; importa internamente somente `config`. Ca=4, Ce=1, I=1/5=0,20, A=0 (sem classes), D=0,80.
+- `tickets`: importado apenas por `report` e importa internamente somente `config`; Ca=1, Ce=1, I=1/2=0,50, A=0, D=0,50.
+
+### Reproduzir e testar
+
+Na raiz da main, com Python 3.10+ e Git, sem bibliotecas adicionais (a primeira linha cria um checkout irmão; omita-a se ele já existir na tag correta):
+
+```sh
+git worktree add --detach ../helpdesk-v1 v1-coupled
+python metrics/measure.py ../helpdesk-v1/app/helpdesk v1-coupled-check
+python -c "import pathlib, subprocess; assert pathlib.Path('metrics/results/v1-coupled-check.csv').read_bytes() == subprocess.check_output(['git','show','HEAD:metrics/results/v1-coupled.csv']); print('CSV idêntico byte a byte')"
+python -m unittest discover -s metrics -p "test_*.py" -v
+```
+
+O script sempre grava `metrics/results/<nome>.csv` e `.svg` na própria main, não no checkout medido. O teste versionado usa fixtures temporárias fora do repositório: subpastas, imports relativos subindo níveis e absolutos, `from helpdesk import config`, duplicação e autorreferência, `Protocol` e `ABC` com aliases, módulos sem classes e isolados, precisão e saída vazia. `v1-coupled-check` é um resultado local de comparação, não o baseline versionado.
+
+### Proposta para a próxima etapa
+
+Usar `classification` (F1) como piloto: introduzir um gateway e seu contrato para a chamada existente, preservando modelo, tarefa, entrada, saída, exceções e as três tentativas observadas. Depois migrar `extraction`, `suggestion` e `report` em fatias pequenas, mantendo a mesma suíte de caracterização da v1, inclusive testes de falha, para a futura tag `v2-decoupled`. O gateway entra sem fallback; governança e resiliência ficam para depois da tag. Manter `schemas`, `config` e `tickets` sob observação, sem criar abstrações ou imports para manipular a métrica. Medir novamente a v2 com a mesma régua e comparar as arestas e o comportamento, não apenas os pontos.
 
 ## Como rodar
 
