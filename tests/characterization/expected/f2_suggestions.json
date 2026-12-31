@@ -1,0 +1,48 @@
+{
+  "delivery": {
+    "text": "Meu pedido #481516 não chegou e já passou do prazo, urgente",
+    "ticket_id": "TK-S-delivery",
+    "sha256": "8c7cdf1b6346f0aecf30cc1d8afb0e0dcf63702a07dceba43524a8024ae78c8d",
+    "chars": 2424,
+    "paragraphs": 25,
+    "first_paragraph": "Olá! Sinto muito pelo transtorno com a entrega do seu pedido.",
+    "last_paragraph": "Fico à disposição para qualquer outra dúvida. Um abraço, equipe de atendimento.",
+    "suggestion": "Olá! Sinto muito pelo transtorno com a entrega do seu pedido.\n\nCaso o pedido seja considerado extraviado, fazemos o reenvio sem nenhum custo adicional.\n\nSe preferir, também é possível solicitar o cancelamento com reembolso integral.\n\nJá abri uma solicitação de verificação junto à transportadora responsável pelo envio.\n\nO prazo de retorno da transportadora costuma ser de até dois dias úteis.\n\nAssim que tivermos a posição atualizada, você recebe um aviso por e-mail.\n\nReforçando o ponto 1: caso o pedido seja considerado extraviado, fazemos o reenvio sem nenhum custo adicional.\n\nReforçando o ponto 2: se preferir, também é possível solicitar o cancelamento com reembolso integral.\n\nReforçando o ponto 3: já abri uma solicitação de verificação junto à transportadora responsável pelo envio.\n\nReforçando o ponto 4: o prazo de retorno da transportadora costuma ser de até dois dias úteis.\n\nReforçando o ponto 5: assim que tivermos a posição atualizada, você recebe um aviso por e-mail.\n\nReforçando o ponto 1: caso o pedido seja considerado extraviado, fazemos o reenvio sem nenhum custo adicional.\n\nReforçando o ponto 2: se preferir, também é possível solicitar o cancelamento com reembolso integral.\n\nReforçando o ponto 3: já abri uma solicitação de verificação junto à transportadora responsável pelo envio.\n\nReforçando o ponto 4: o prazo de retorno da transportadora costuma ser de até dois dias úteis.\n\nReforçando o ponto 5: assim que tivermos a posição atualizada, você recebe um aviso por e-mail.\n\nReforçando o ponto 1: caso o pedido seja considerado extraviado, fazemos o reenvio sem nenhum custo adicional.\n\nReforçando o ponto 2: se preferir, também é possível solicitar o cancelamento com reembolso integral.\n\nReforçando o ponto 3: já abri uma solicitação de verificação junto à transportadora responsável pelo envio.\n\nReforçando o ponto 4: o prazo de retorno da transportadora costuma ser de até dois dias úteis.\n\nReforçando o ponto 5: assim que tivermos a posição atualizada, você recebe um aviso por e-mail.\n\nReforçando o ponto 1: caso o pedido seja considerado extraviado, fazemos o reenvio sem nenhum custo adicional.\n\nReforçando o ponto 2: se preferir, também é possível solicitar o cancelamento com reembolso integral.\n\nReforçando o ponto 3: já abri uma solicitação de verificação junto à transportadora responsável pelo envio.\n\nFico à disposição para qualquer outra dúvida. Um abraço, equipe de atendimento."
+  },
+  "payment": {
+    "text": "Fui cobrado duas vezes no cartão pelo pedido #112233, é uma cobrança duplicada.",
+    "ticket_id": "TK-S-payment",
+    "sha256": "e9d83741391b57838e42c9922eebe05d0fc20a9ff8a5431f9407ae81a95ab68f",
+    "chars": 2431,
+    "paragraphs": 26,
+    "first_paragraph": "Olá! Entendo a sua preocupação com o pagamento e vou te ajudar a resolver.",
+    "last_paragraph": "Fico à disposição para qualquer outra dúvida. Um abraço, equipe de atendimento."
+  },
+  "exchange_return": {
+    "text": "Quero trocar o tênis de corrida por outro tamanho, o pedido #223344 veio pequeno.",
+    "ticket_id": "TK-S-exchange_return",
+    "sha256": "0af35bb1cabda312332f6e05575767193d106fe3b74235f46a84d1d5a9f8c4d9",
+    "chars": 2432,
+    "paragraphs": 27,
+    "first_paragraph": "Olá! Claro, vamos cuidar da sua troca ou devolução.",
+    "last_paragraph": "Fico à disposição para qualquer outra dúvida. Um abraço, equipe de atendimento."
+  },
+  "product_defect": {
+    "text": "O produto do pedido #334455 não liga de jeito nenhum.",
+    "ticket_id": "TK-S-product_defect",
+    "sha256": "4536fc695983a5ca3c733df2d136b40bc96d9d7ce703e8bac6c436a37b92810e",
+    "chars": 2451,
+    "paragraphs": 27,
+    "first_paragraph": "Olá! Lamento muito que o produto tenha apresentado problema.",
+    "last_paragraph": "Fico à disposição para qualquer outra dúvida. Um abraço, equipe de atendimento."
+  },
+  "other": {
+    "text": "Vocês têm loja física na minha cidade?",
+    "ticket_id": "TK-S-other",
+    "sha256": "b78094133edcad5345e153de76eb12b2c766038b562af32fe554f4eb95b34d53",
+    "chars": 2449,
+    "paragraphs": 30,
+    "first_paragraph": "Olá! Obrigado por entrar em contato com a nossa loja.",
+    "last_paragraph": "Fico à disposição para qualquer outra dúvida. Um abraço, equipe de atendimento."
+  }
+}
