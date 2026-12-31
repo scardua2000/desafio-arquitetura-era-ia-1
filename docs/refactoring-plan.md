@@ -38,3 +38,37 @@ O proxy documenta `max_budget`, `budget_duration`, `rpm_limit` e `tpm_limit` por
 3. Usar o mesmo large e conteúdo de prompt. Fixar retries em um único lugar, sem fallback, e provar três chamadas no provider em `error_500`, com 500 em texto puro.
 4. Rodar os 53 testes sem filtros e provar uma chamada F1 em `/admin/calls`, com modelo e task. Buscar nome físico e chave de provider no caminho migrado; documentar o legado que continua existindo.
 5. Registrar métricas, revisão do desenho e evidências reais do piloto antes de propor migração adicional.
+
+## Resultado do piloto e julgamento
+
+Execução com LiteLLM Proxy `ghcr.io/berriai/litellm:v1.98.0`, sem banco ou serviço adicional. `classification` recebe `ClassificationCapability` por parâmetro; somente `main` instancia `Gateway`. A capacidade lógica é `classification`; o mapeamento ao `gpt-fake-large` e a chave fake do provider ficam em `gateway/config.yaml` e no ambiente do serviço gateway. No piloto a chave do proxy é a master key local de desenvolvimento, não uma virtual key; não há fallback nem orçamento. O OpenAI SDK do adaptador faz dois retries com backoff; o router e LiteLLM têm `num_retries: 0`, evitando multiplicar tentativas. O proxy preserva as respostas de falha para a app continuar retornando 500 sem tratamento.
+
+Comparação da [v1](../metrics/results/v1-coupled.csv) com o [piloto](../metrics/results/pilot-classification.csv), mesma régua, colunas Ca/Ce/I/A/D:
+
+| Componente | v1 | Piloto | Julgamento |
+|---|---|---|---|
+| classification | 1/3/0,75/0/0,25 | 1/2/0,67/0/0,33 | Aceito pelo critério; deixou de importar `config` e `llm`, recebeu uma porta e preservou schemas. |
+| config | 6/0/0/0/1 | 5/0/0/0/1 | Rejeitado para o alvo final; ainda necessário às outras três features e tickets. |
+| llm | 4/1/0,20/0/0,80 | 3/1/0,25/0/0,75 | Rejeitado para o alvo final; ainda atende F2–F4. |
+| schemas | 5/0/0/0/1 | 5/0/0/0/1 | Candidato a estável por natureza, sujeito à decisão final. |
+| tickets | 1/1/0,50/0/0,50 | 1/1/0,50/0/0,50 | Na borda; não satisfaz I < 0,5. |
+| ports | inexistente | 1/0/0/1/0 | Aceito: porta Protocol real consumida pela feature. |
+| gateway | inexistente | 1/0/0/0/1 | **Rejeitado**: chamador concreto do gateway em zona de dor; não pode ser exceção. |
+| main | 0/5/1/0/0 | 0/6/1/0/0 | Aceito; raiz de composição importa adaptador. |
+
+A régua exclui dependências externas: o cliente OpenAI efetivamente usado pelo adaptador não conta para Ce. Os demais componentes mantiveram os valores da v1; consultar os CSVs para o conjunto inteiro.
+
+### Revisão do plano pelo piloto
+
+O plano pré-piloto previa `ports.py` e `gateway.py` separados. A medição rejeitou `gateway.py`: como só a composição pode importá-lo e sua dependência do SDK é externa, o adaptador termina em Ca=1, Ce=0, A=0, D=1. **Revisão:** não migrar as demais features antes de resolver esse chamador; o plano original não basta para o critério final. Avaliar introduzir em `ports.py` contratos reais para seleção de capacidade lógica e preparação de requisições, fazendo o adaptador consumi-los se isso reduzir de fato sua responsabilidade e permitir variação de configuração. Essa dependência faria Ce do adaptador passar de 0 a 1 sem violar a proibição de features importarem o chamador; deve existir por necessidade funcional, não somente pela fórmula. A implementação e a medição dessa alternativa ficam para a próxima etapa, não são uma promessa de resultado. Não juntar porta e adaptador no módulo importado pelas features: isso violaria a regra de isolamento. Até uma solução real ser implementada e medida, o piloto não satisfaz o critério de pronto; a métrica não sobrepõe a restrição arquitetural.
+
+### Evidências da execução
+
+- `docker compose up -d --build --wait` iniciou os quatro serviços saudáveis. `python -m pytest tests/characterization -q`: **53 passed in 96.40s**, inclusive os seis `provider_failure`; os testes não foram alterados.
+- Em chamada F1 independente após reset, resposta 200 `{"ticket_id":"TK-00042","category":"delivery","priority":"high"}`; `/admin/calls` registrou uma chamada: `provider=openai`, `model=gpt-fake-large`, `task=classify`, `stream=false`, `status=200`, 19 tokens de entrada e 11 de saída. O log do gateway registrou `POST /v1/chat/completions` 200 para a mesma execução; o adaptador usa somente o endereço do gateway.
+- A verificação de `gpt-fake-large|FAKE_OPENAI_KEY|OPENAI_API_KEY` em `classification.py`, `ports.py`, `gateway.py` e `main.py` não encontrou ocorrências. Isto **não** prova que o processo da aplicação já esteja livre das credenciais: `config.py` e `llm.py` ainda são carregados pelas três features legadas, e `env_file` ainda fornece ambas as chaves. A constante `CLASSIFICATION_MODEL` legada não é mais usada; nomes físicos e chaves continuam para F2–F4. Retirá-los só ao migrar os respectivos consumidores.
+- Comando de medição: `python metrics/measure.py app/helpdesk pilot-classification`. O SVG e o CSV estão versionados; testes da métrica passaram 4/4.
+
+### Handoff para a próxima etapa
+
+Entregue ao agente: v1 caracterizada e medida, decisão de preservar 53 testes, contrato do piloto, proxy e evidências acima. Testes aprovaram o comportamento externo caracterizado; a métrica rejeitou o adaptador e os módulos legados indicados, portanto isso não é aceite da v2. Resolver a tensão entre chamador único, isolamento por porta e métrica sem arestas artificiais; depois migrar F4, F2 e F3, remover credenciais físicas da app e reexecutar os 53 testes e a métrica. Somente com o critério final satisfeito e exceções justificadas criar `v2-decoupled`; orçamento, virtual keys, fallback e demais medidas de resiliência são etapa posterior.

@@ -1,10 +1,15 @@
+import os
+
 from fastapi import FastAPI
 
 from . import classification, extraction, report, suggestion
+from .gateway import Gateway
 from .schemas import (Classification, OrderData, PeriodInput, ReplySuggestion, TicketInput,
                       TopicsReport)
 
 app = FastAPI(title="Helpdesk")
+classification_capability = Gateway(base_url=os.environ["GATEWAY_BASE_URL"],
+                                    api_key=os.environ["GATEWAY_API_KEY"])
 
 
 @app.get("/health")
@@ -14,7 +19,7 @@ def health():
 
 @app.post("/tickets/classification")
 def classify_ticket(ticket: TicketInput) -> Classification:
-    return classification.classify(ticket)
+    return classification.classify(ticket, classification_capability)
 
 
 @app.post("/tickets/reply-suggestion")

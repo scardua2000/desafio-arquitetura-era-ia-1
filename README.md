@@ -2,7 +2,7 @@
 
 Resolução do desafio "Da integração frágil à arquitetura resiliente: IA em produção num helpdesk" (MBA Full Cycle). O enunciado original continua no repositório base: https://github.com/devfullcycle/desafio-arquitetura-era-ia-1.
 
-> **Estado:** a aplicação `app/` permanece exatamente como na tag `v1-coupled`, acompanhada do diagnóstico, da suíte de caracterização e da métrica da v1. As demais seções obrigatórias (visão geral final, tabelas de capacidades e de fallback, fluxos, troca de modelo, governança e mapa de decisões) entram no fechamento, conforme cada etapa for concluída.
+> **Estado:** piloto de classificação via LiteLLM Proxy, sem fallback. A tag `v1-coupled` conserva a aplicação original; o [plano de refatoração](docs/refactoring-plan.md) registra métricas e evidências do piloto. Extração, sugestão e relatório ainda usam os SDKs diretamente. Governança e resiliência virão depois da futura tag `v2-decoupled`.
 
 ## Visão geral
 
@@ -135,7 +135,7 @@ O script sempre grava `metrics/results/<nome>.csv` e `.svg` na própria main, n�
 
 ### Proposta para a próxima etapa
 
-Usar `classification` (F1) como piloto: introduzir um gateway e seu contrato para a chamada existente, preservando modelo, tarefa, entrada, saída, exceções e as três tentativas observadas. Depois migrar `extraction`, `suggestion` e `report` em fatias pequenas, mantendo a mesma suíte de caracterização da v1, inclusive testes de falha, para a futura tag `v2-decoupled`. O gateway entra sem fallback; governança e resiliência ficam para depois da tag. Manter `schemas`, `config` e `tickets` sob observação, sem criar abstrações ou imports para manipular a métrica. Medir novamente a v2 com a mesma régua e comparar as arestas e o comportamento, não apenas os pontos.
+O piloto `classification` (F1) já usa gateway e contrato, sem fallback. Primeiro é necessário resolver o adaptador rejeitado pela métrica; depois, migrar `extraction`, `suggestion` e `report`, preservando a suíte inteira até a futura tag `v2-decoupled`. O [plano](docs/refactoring-plan.md) registra a revisão e mantém `schemas`, `config` e `tickets` sob observação.
 
 ## Como rodar
 
@@ -147,7 +147,7 @@ docker compose up -d --build --wait
 curl -s localhost:8000/health
 ```
 
-O `--wait` só retorna quando `provider-fake`, `app` e `edge` estão saudáveis. O `GET /health` responde `{"status":"ok"}` com status 200.
+O `--wait` só retorna quando `provider-fake`, `gateway`, `app` e `edge` estão saudáveis. O `GET /health` responde `{"status":"ok"}` com status 200. O gateway usa a chave local de desenvolvimento `GATEWAY_API_KEY` (padrão compartilhado pelo Compose); em produção ela deve ser substituída e, na fase de governança, trocada por uma virtual key restrita. As credenciais do provider ainda chegam à aplicação por causa das três features legadas.
 
 ### Testes de caracterização
 
