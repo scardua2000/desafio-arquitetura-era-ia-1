@@ -2,7 +2,7 @@
 
 Resolução do desafio "Da integração frágil à arquitetura resiliente: IA em produção num helpdesk" (MBA Full Cycle). O enunciado original continua no repositório base: https://github.com/devfullcycle/desafio-arquitetura-era-ia-1.
 
-> **Estado:** piloto de classificação via LiteLLM Proxy, sem fallback. A tag `v1-coupled` conserva a aplicação original; o [plano de refatoração](docs/refactoring-plan.md) registra métricas e evidências do piloto. Extração, sugestão e relatório ainda usam os SDKs diretamente. Governança e resiliência virão depois da futura tag `v2-decoupled`.
+> **Estado:** as quatro features usam capacidades lógicas via LiteLLM Proxy, sem fallback. A tag `v1-coupled` conserva a aplicação original; o [plano de refatoração](docs/refactoring-plan.md) registra métricas e evidências da v2 desacoplada. Governança e resiliência vêm depois de `v2-decoupled`.
 
 ## Visão geral
 
@@ -135,7 +135,7 @@ O script sempre grava `metrics/results/<nome>.csv` e `.svg` na própria main, n�
 
 ### Proposta para a próxima etapa
 
-O piloto `classification` (F1) já usa gateway e contrato, sem fallback. Primeiro é necessário resolver o adaptador rejeitado pela métrica; depois, migrar `extraction`, `suggestion` e `report`, preservando a suíte inteira até a futura tag `v2-decoupled`. O [plano](docs/refactoring-plan.md) registra a revisão e mantém `schemas`, `config` e `tickets` sob observação.
+As quatro features foram migradas sem fallback. A métrica e a única exceção justificada estão no [plano](docs/refactoring-plan.md) e no [ADR](docs/adr/0001-metrica-acoplamento.md); o [CSV v2](metrics/results/v2-decoupled.csv) e o [gráfico v2](metrics/results/v2-decoupled.svg) usam a mesma régua.
 
 ## Como rodar
 
@@ -147,7 +147,7 @@ docker compose up -d --build --wait
 curl -s localhost:8000/health
 ```
 
-O `--wait` só retorna quando `provider-fake`, `gateway`, `app` e `edge` estão saudáveis. O `GET /health` responde `{"status":"ok"}` com status 200. O gateway usa a chave local de desenvolvimento `GATEWAY_API_KEY` (padrão compartilhado pelo Compose); em produção ela deve ser substituída e, na fase de governança, trocada por uma virtual key restrita. As credenciais do provider ainda chegam à aplicação por causa das três features legadas.
+O `--wait` só retorna quando `provider-fake`, `gateway`, `app` e `edge` estão saudáveis. O `GET /health` responde `{"status":"ok"}` com status 200. Para recriar todos os serviços com um comando: `docker compose up -d --build --force-recreate --wait`. A app recebe apenas a chave local de desenvolvimento do gateway `GATEWAY_API_KEY`; as credenciais dos providers ficam no gateway. A master key local deve ser substituída e, na fase de governança, trocada por uma virtual key restrita com orçamento.
 
 ### Testes de caracterização
 

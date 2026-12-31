@@ -10,6 +10,7 @@ services:
     command: ["--config", "/gateway/config.yaml", "--port", "4000"]
     environment:
       FAKE_OPENAI_KEY: ${FAKE_OPENAI_KEY}
+      FAKE_ANTHROPIC_KEY: ${FAKE_ANTHROPIC_KEY}
       LITELLM_MASTER_KEY: ${GATEWAY_API_KEY:-sk-helpdesk-dev-gateway}
     volumes:
       - ./gateway/config.yaml:/gateway/config.yaml:ro
@@ -35,7 +36,6 @@ services:
 
   app:
     build: ./app
-    env_file: .env
     environment:
       GATEWAY_BASE_URL: http://gateway:4000/v1
       GATEWAY_API_KEY: ${GATEWAY_API_KEY:-sk-helpdesk-dev-gateway}

@@ -1,5 +1,38 @@
 # Plano de refatoração: da v1 à v2 desacoplada
 
+## Previsão v2 antes da implementação e medição
+
+Previsto na main após migração, colunas Ca/Ce/I/A/D (— = inexistente):
+
+| Componente | v1 | Piloto | V2 prevista |
+|---|---|---|---|
+| classification | 1/3/0,75/0/0,25 | 1/2/0,67/0/0,33 | 1/2/0,67/0/0,33 |
+| config | 6/0/0/0/1 | 5/0/0/0/1 | — |
+| extraction | 1/3/0,75/0/0,25 | 1/3/0,75/0/0,25 | 1/2/0,67/0/0,33 |
+| gateway | — | 1/0/0/0/1 | 1/1/0,50/0/0,50 |
+| llm | 4/1/0,20/0/0,80 | 3/1/0,25/0/0,75 | — |
+| main | 0/5/1/0/0 | 0/6/1/0/0 | 0/7/1/0/0 |
+| ports | — | 1/0/0/1/0 | 5/0/0/1/0 |
+| report | 1/4/0,80/0/0,20 | 1/4/0,80/0/0,20 | 1/3/0,75/0/0,25 |
+| schemas | 5/0/0/0/1 | 5/0/0/0/1 | 5/0/0/0/1 |
+| suggestion | 1/3/0,75/0/0,25 | 1/3/0,75/0/0,25 | 1/2/0,67/0/0,33 |
+| tickets | 1/1/0,50/0/0,50 | 1/1/0,50/0/0,50 | 2/0/0/1/0 |
+| ticket_file | — | — | 1/1/0,50/0/0,50 |
+
+A proposta usa `ports.py` com Protocols por tarefa, implementados explicitamente por `gateway.py`; somente `main` importa o adaptador. `tickets.py` torna-se a porta de leitura de tickets e `ticket_file.py` implementa a leitura JSONL, injetada pela composição em `report`. Ambas as dependências são contratos efetivamente usados; não há classes ou imports criados apenas para a fórmula. `config` e `llm` desaparecem; caminhos, tamanho do lote e parâmetros são injetados pela composição. Apenas `schemas` é candidato a exceção estável, sujeita ao ADR. A chave master do piloto não é governança: virtual key com orçamento e eventual banco justificado por ADR entram depois da tag.
+
+## Medição e verificação da v2
+
+O [CSV medido](../metrics/results/v2-decoupled.csv) confirmou **cada linha** da previsão acima; o [gráfico](../metrics/results/v2-decoupled.svg) acompanha a medição. `gateway` saiu da zona de dor porque importa e implementa as quatro portas de capacidade: Ca=1, Ce=1, I=0,50, A=0, D=0,50. `tickets` passou de implementação concreta na borda a porta real com A=1; `ticket_file` é o adaptador de arquivo, também na borda. `config` e `llm` foram removidos. `schemas` permanece em A=0, I=0, D=1 e é a única exceção, justificada no [ADR 0001](adr/0001-metrica-acoplamento.md).
+
+A composição injeta a capacidade, origem dos tickets, limite de saída 2000 e lote de 150; apenas ela importa `gateway` e `ticket_file`. O serviço gateway traduz `classification` e `extraction` para o large OpenAI e `suggestion` e `topics` para o large Anthropic. Retry continua exclusivamente no cliente OpenAI da aplicação (`max_retries=2`), com retries do LiteLLM/router em zero. Não há fallback ou política de governança nesta versão.
+
+Evidência: `docker compose up -d --build --force-recreate --wait` recriou os quatro serviços saudáveis; health 200 e F1–F4 responderam 200 pela borda. Após reset, `/admin/calls` registrou exatamente: `openai/gpt-fake-large classify 200`, `openai/gpt-fake-large extract 200`, `anthropic/claude-fake-large suggest 200` e `anthropic/claude-fake-large topics 200`, todos `stream=false`. A suíte inalterada rodou com `python -m pytest tests/characterization -q -x`: **53 passed in 98.30s**, inclusive `provider_failure`. `python -m unittest discover -s metrics -p "test_*.py" -q`: 4 testes passaram.
+
+Busca em `app/` por `gpt-fake|claude-fake|FAKE_OPENAI_KEY|FAKE_ANTHROPIC_KEY|sk-fake|sk-ant-fake` não retornou arquivos; o ambiente real do contêiner app não contém as chaves dos providers ou esses padrões, e sua definição Compose não tem `env_file`. O script da main mediu o checkout irmão da tag v1 e o CSV coincidiu byte a byte com `HEAD:metrics/results/v1-coupled.csv`; a tag v1 antecede a criação desse CSV na main. Testes de caracterização, provider-fake, edge e data não foram alterados.
+
+Pós-v2: provisionar virtual key restrita com orçamento e limites; justificar PostgreSQL por ADR antes de adicioná-lo; definir preços não zero dos modelos customizados, testar gasto e bloqueio; implementar timeout, retry/backoff e fallback controlados e reavaliar os testes de falha para essa etapa posterior.
+
 ## Handoff e decisão
 
 Recebi a v1 caracterizada, a tag `v1-coupled` e a métrica reproduzível (`metrics/results/v1-coupled.csv`). A decisão aprovada é introduzir o gateway **sem fallback** e manter a mesma suíte de 53 casos, inclusive falhas 500 em texto puro e três tentativas, até a tag `v2-decoupled`. Governança, fallback e resiliência são posteriores à tag; o piloto não é a v2 concluída.
