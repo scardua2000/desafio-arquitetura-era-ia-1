@@ -2,7 +2,7 @@
 
 Resolução do desafio "Da integração frágil à arquitetura resiliente: IA em produção num helpdesk" (MBA Full Cycle). O enunciado original continua no repositório base: https://github.com/devfullcycle/desafio-arquitetura-era-ia-1.
 
-> **Estado:** as quatro features usam capacidades lógicas via LiteLLM Proxy, sem fallback. A tag `v1-coupled` conserva a aplicação original; o [plano de refatoração](docs/refactoring-plan.md) registra métricas e evidências da v2 desacoplada. Governança e resiliência vêm depois de `v2-decoupled`.
+> **Estado:** a main acrescenta governança, retries limitados e fallback à arquitetura da tag `v2-decoupled`. As tags `v1-coupled` e `v2-decoupled` preservam a mesma suíte histórica; a main testa a nova política.
 
 ## Visão geral
 
@@ -137,6 +137,37 @@ O script sempre grava `metrics/results/<nome>.csv` e `.svg` na própria main, n�
 
 As quatro features foram migradas sem fallback. A métrica e a única exceção justificada estão no [plano](docs/refactoring-plan.md) e no [ADR](docs/adr/0001-metrica-acoplamento.md); o [CSV v2](metrics/results/v2-decoupled.csv) e o [gráfico v2](metrics/results/v2-decoupled.svg) usam a mesma régua.
 
+## Governança e fallback na main
+
+O [ADR de banco](docs/adr/0002-banco-governanca.md) justifica PostgreSQL exigido pelas virtual keys. O gateway cobra por token conforme a tabela do provider: GPT large US$ 2,50/10,00 e mini 0,15/0,60; Claude large 3,00/15,00 e mini 0,80/4,00 por milhão de tokens de entrada/saída. A contabilização é assíncrona; o teto não é uma garantia exata sob concorrência.
+
+Para reproduzir as recusas sem afetar a chave da app:
+
+```sh
+docker compose exec -T gateway python /gateway/governance_demo.py
+```
+
+O roteiro cria duas chaves temporárias, faz uma chamada para cada, aguarda gasto positivo no teste de orçamento, confirma 429 por orçamento e por RPM e compara as contagens de `/admin/calls` antes e depois da recusa. Execução observada: orçamento US$ 0,00014250, chamadas `0→1→1`, 429; RPM `1→2→2`, 429. Exclui as chaves temporárias ao terminar.
+
+O [ADR de fallback](docs/adr/0003-politica-fallback.md) registra a decisão e a limitação do LiteLLM. Por requisição, o adaptador faz no máximo 2 tentativas por destino, com backoff de 0,2 s; retries do SDK e gateway estão desligados. Timeout por tentativa: 3 s em F1/F4, 20 s em F2/F3. Sem ambos os large:
+
+| Feature | Resposta na borda | Chamadas observadas no provider |
+|---|---|---|
+| F1 | 200 classificação via mini OpenAI | 2 large primário + 2 large alternativo + 1 mini |
+| F2 | 200 sugestão mais curta via mini Anthropic; atendente revisa | 2 + 2 + 1 |
+| F3 | 200 relatório via mini Anthropic | 2 + 2 + 1 por lote |
+| F4 | 503 `{"detail":"Capacidade de IA indisponível"}`; mini proibido | 2 + 2 |
+
+Com o primário em `error_500`, os quatro testes verificam 2 falhas no primário e sucesso no outro large. Com timeout do primário da F1, a execução observada foi 200 em 7,39 s, com 2 chamadas pendentes no primário e 1 sucesso no alternativo; o provider pode continuar processando após o timeout. Todos os cenários restauram `/admin/reset`. A suíte atualizada passou 57/57; os testes entre as duas tags permanecem idênticos.
+
+Para demonstrar a troca **somente da configuração** e reiniciar apenas o gateway:
+
+```sh
+python gateway/switch_model_demo.py
+```
+
+O roteiro altera temporariamente o modelo primário de classificação e seus preços no YAML, reinicia só o gateway, confirma `gpt-fake-mini` em `/admin/calls` e compara ID e horário de início da app. Por fim restaura a configuração e reinicia o gateway; não faz rebuild nem reinicia a app. Execute isoladamente: ele altera o estado global de falhas e chamadas do provider.
+
 ## Como rodar
 
 ### Subida
@@ -147,7 +178,7 @@ docker compose up -d --build --wait
 curl -s localhost:8000/health
 ```
 
-O `--wait` só retorna quando `provider-fake`, `gateway`, `app` e `edge` estão saudáveis. O `GET /health` responde `{"status":"ok"}` com status 200. Para recriar todos os serviços com um comando: `docker compose up -d --build --force-recreate --wait`. A app recebe apenas a chave local de desenvolvimento do gateway `GATEWAY_API_KEY`; as credenciais dos providers ficam no gateway. A master key local deve ser substituída e, na fase de governança, trocada por uma virtual key restrita com orçamento.
+O `--wait` aguarda `gateway-db`, `provider-fake`, `gateway`, `app` e `edge`. Para recriar todos com um comando: `docker compose up -d --build --force-recreate --wait`. O banco mantém gastos em volume persistente. O gateway provisiona automaticamente a virtual key da app (orçamento US$ 100/30 dias) e duas chaves de demonstração independentes, uma de orçamento e outra RPM; chaves e senhas padrão são somente locais. A app não recebe a master key nem as credenciais dos providers. Para produção, substituir os padrões por segredos gerenciados. `GET /health` retorna 200 e `{"status":"ok"}`.
 
 ### Testes de caracterização
 
@@ -169,9 +200,9 @@ pytest tests/characterization
 ```
 
 - A saída lista cada item (`PASSED`/`FAILED`), e o processo termina com exit code diferente de zero se qualquer item falhar.
-- Duração típica: cerca de 100 s, quase tudo em chamadas de sugestão (16 s cada) e de relatório. Nenhum item pede o mês inteiro, e o tempo de resposta não é critério de nenhum teste.
+- Duração observada: 136 s para 57 testes, incluindo cenários de falha; nenhum item pede o mês inteiro.
 - Variáveis opcionais: `EDGE_URL` (padrão `http://localhost:8000`) e `PROVIDER_ADMIN_URL` (padrão `http://localhost:8090`).
-- Os testes de `test_provider_failure.py` têm a marca `provider_failure` e descrevem a v1 sem fallback (erro 500 em texto puro, 3 tentativas). Para rodar sem eles: `pytest tests/characterization -m "not provider_failure"`.
+- Os testes `provider_failure` da main verificam a nova política de fallback e o timeout da F1; as tags preservam o comportamento histórico sem fallback.
 
 O que a suíte fixa, por feature:
 
@@ -181,7 +212,7 @@ O que a suíte fixa, por feature:
 | `test_f2_suggestion.py` | Texto completo de `delivery`, 4 categorias por hash e estrutura, 2 erros de entrada | Corpo `{ticket_id, suggestion}` único em `application/json` com `Content-Length`; texto exato (sha256, 606 tokens, 25 a 30 parágrafos, abertura e fecho) |
 | `test_f3_topics_report.py` | 1 dia (1 lote), 2 dias (2 lotes), período sem tickets, 3 erros de entrada | `total_tickets`, temas, contagens e exemplos exatos; soma dos lotes de 150 e 124 tickets; `start > end` responde 422 com `detail` em texto; período vazio não chama o provider |
 | `test_f4_extraction.py` | 10 casos de `order_number` e `product`, 3 erros de entrada | Corpo `{ticket_id, order_number, product}`, incluindo comportamentos ruins da v1 (por exemplo "pedido n 654321" vira `null`) |
-| `test_provider_failure.py` | `error_500` nas 4 features, 2 isolamentos entre providers | `500` com corpo `Internal Server Error` em texto puro e 3 tentativas registradas; o outro provider segue respondendo |
+| `test_provider_failure.py` | 4 falhas do primário, 4 falhas dos dois large, timeout e esgotamento | 2 tentativas por destino, fallback técnico ou mini conforme a política, 503 na extração sem large e timeout da F1 abaixo de 15 s |
 | `test_health.py` | 1 | `GET /health` pela borda |
 
 Os valores esperados de F2 e F3 ficam em `tests/characterization/expected/`.

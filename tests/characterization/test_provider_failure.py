@@ -1,57 +1,85 @@
-"""Provider fora do ar na v1: nao ha fallback nem tratamento de erro.
-
-Fixa o que hoje e comportamento, mesmo sendo ruim: o SDK repete (1 + 2 tentativas), a excecao
-nao e tratada e a borda recebe "500 Internal Server Error" em texto puro. F1 e F4 dependem so da
-openai; F2 e F3 dependem so da anthropic. O modo `timeout` nao entra: seguraria a requisicao por
-minutos (ver Diagnostico da v1 no README).
-
-Estes testes descrevem a v1 e deixam de valer quando o fallback entrar (marca provider_failure).
-"""
+import time
 
 import pytest
 
-from conftest import summarize
+from conftest import PROVIDER_ADMIN_URL
+
 
 T = {"ticket_id": "TK-00042", "text": "Meu pedido #481516 não chegou e já passou do prazo, urgente"}
 REPORT = {"start": "2026-08-01", "end": "2026-08-01"}
-
 FEATURES = [
-    ("F1", "/tickets/classification", T, "openai", "classify"),
-    ("F4", "/tickets/extraction", T, "openai", "extract"),
-    ("F2", "/tickets/reply-suggestion", T, "anthropic", "suggest"),
-    ("F3", "/reports/topics", REPORT, "anthropic", "topics"),
+    ("F1", "/tickets/classification", T, "openai", "anthropic", "classify", "gpt-fake-mini"),
+    ("F4", "/tickets/extraction", T, "openai", "anthropic", "extract", None),
+    ("F2", "/tickets/reply-suggestion", T, "anthropic", "openai", "suggest", "claude-fake-mini"),
+    ("F3", "/reports/topics", REPORT, "anthropic", "openai", "topics", "claude-fake-mini"),
 ]
-OTHER = {"openai": "anthropic", "anthropic": "openai"}
-HEALTHY_PROBE = {
-    "openai": ("/tickets/extraction", T, {"ticket_id": "TK-00042", "order_number": "#481516", "product": None}),
-    "anthropic": ("/reports/topics", {"start": "2026-09-01", "end": "2026-09-01"},
-                  {"start": "2026-09-01", "end": "2026-09-01", "total_tickets": 0, "topics": []}),
-}
+LARGE = {"openai": "gpt-fake-large", "anthropic": "claude-fake-large"}
+
+
+def set_failure(http, provider, mode, model=None):
+    body = {"provider": provider, "mode": mode}
+    if model:
+        body["model"] = model
+    response = http.post(f"{PROVIDER_ADMIN_URL}/admin/failures", json=body)
+    response.raise_for_status()
 
 
 @pytest.mark.provider_failure
-@pytest.mark.parametrize("feature,path,body,provider,task", FEATURES, ids=[f[0] for f in FEATURES])
-def test_provider_em_error_500_a_feature_responde_500_em_texto_puro(edge, admin, feature, path, body, provider, task):
-    admin.set_failure(provider, "error_500")
-
+@pytest.mark.parametrize("feature,path,body,primary,alternate,task,weak", FEATURES, ids=[item[0] for item in FEATURES])
+def test_primary_500_uses_other_large(edge, admin, feature, path, body, primary, alternate, task, weak):
+    admin.set_failure(primary, "error_500")
     response = edge(path, body)
-
-    assert response.status_code == 500
-    assert response.text == "Internal Server Error"
-    assert response.headers["content-type"].startswith("text/plain")
-
-    calls = admin.calls()
-    assert {c["provider"] for c in calls} == {provider}
-    assert summarize(calls) == [(task, 500)] * 3
-
-
-@pytest.mark.provider_failure
-@pytest.mark.parametrize("failed", ["openai", "anthropic"])
-def test_provider_fora_nao_derruba_as_features_do_outro_provider(edge, admin, failed):
-    admin.set_failure(failed, "error_500")
-    path, body, expected = HEALTHY_PROBE[OTHER[failed]]
-
-    response = edge(path, body)
-
     assert response.status_code == 200
-    assert response.json() == expected
+    calls = admin.calls()
+    assert [(call["provider"], call["model"], call["task"], call["status"]) for call in calls] == [
+        (primary, LARGE[primary], task, 500), (primary, LARGE[primary], task, 500),
+        (alternate, LARGE[alternate], task, 200),
+    ]
+
+
+@pytest.mark.provider_failure
+@pytest.mark.parametrize("feature,path,body,primary,alternate,task,weak", FEATURES, ids=[item[0] for item in FEATURES])
+def test_both_large_fail_use_approved_weak_or_return_503(edge, admin, http, feature, path, body, primary, alternate, task, weak):
+    for provider in ("openai", "anthropic"):
+        set_failure(http, provider, "error_500", LARGE[provider])
+    response = edge(path, body)
+    calls = admin.calls()
+    assert [(call["provider"], call["model"], call["status"]) for call in calls[:4]] == [
+        (primary, LARGE[primary], 500), (primary, LARGE[primary], 500),
+        (alternate, LARGE[alternate], 500), (alternate, LARGE[alternate], 500),
+    ]
+    if weak:
+        assert response.status_code == 200
+        assert len(calls) == 5
+        assert calls[-1]["model"] == weak and calls[-1]["status"] == 200 and calls[-1]["task"] == task
+    else:
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Capacidade de IA indisponível"}
+        assert len(calls) == 4
+
+
+@pytest.mark.provider_failure
+def test_classification_timeout_returns_before_edge_timeout(edge, admin):
+    admin.set_failure("openai", "timeout")
+    start = time.monotonic()
+    response = edge("/tickets/classification", T)
+    elapsed = time.monotonic() - start
+    assert response.status_code == 200 and elapsed < 15
+    calls = admin.calls()
+    assert [(call["provider"], call["model"]) for call in calls] == [
+        ("openai", "gpt-fake-large"), ("openai", "gpt-fake-large"),
+        ("anthropic", "claude-fake-large"),
+    ]
+    assert calls[-1]["status"] == 200
+
+
+@pytest.mark.provider_failure
+def test_all_routes_fail_explicitly(edge, admin):
+    admin.set_failure("openai", "error_500")
+    admin.set_failure("anthropic", "error_500")
+    response = edge("/tickets/classification", T)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Capacidade de IA indisponível"}
+    calls = admin.calls()
+    assert [call["model"] for call in calls] == ["gpt-fake-large"] * 2 + ["claude-fake-large"] * 2 + ["gpt-fake-mini"] * 2
+    assert all(call["status"] == 500 for call in calls)
