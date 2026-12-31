@@ -22,4 +22,4 @@ A régua conta módulos internos, Ca, Ce, I, proporção de Protocol/ABC e D. O 
 
 ## Consequências e verificação
 
-A exceção não equivale a garantia de qualidade. Reavaliá-la se schemas incorporar regras mutáveis ou outros papéis. Reproduzir: `python metrics/measure.py app/helpdesk v2-decoupled-check` e comparar o CSV com o resultado versionado; executar `python -m unittest discover -s metrics -p "test_*.py" -v`. A suíte de caracterização valida a compatibilidade funcional de v2, não a qualidade da decomposição.
+A exceção não equivale a garantia de qualidade. Reavaliá-la se schemas incorporar regras mutáveis ou outros papéis. Reproduzir: `git worktree add --detach ../helpdesk-v2 v2-decoupled`, depois `python metrics/measure.py ../helpdesk-v2/app/helpdesk v2-decoupled-check` e comparar com o CSV v2 versionado. Executar `python -m unittest discover -s metrics -p "test_*.py" -v`. A suíte de caracterização valida a compatibilidade funcional, não a qualidade da decomposição.

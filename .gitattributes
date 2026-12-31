@@ -1,0 +1,2 @@
+gateway/*.sh text eol=lf
+gateway/*.yaml text eol=lf

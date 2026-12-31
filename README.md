@@ -6,7 +6,7 @@ Resolução do desafio "Da integração frágil à arquitetura resiliente: IA em
 
 ## Visão geral
 
-A v1 é um helpdesk em Python 3.12 com FastAPI que chama o SDK de cada provider direto de dentro das features: F1 (classificação) e F4 (extração) usam `openai`; F2 (sugestão) e F3 (relatório de temas) usam `anthropic`. Tudo é síncrono, sem timeout nem retry próprios, e o nome do modelo físico, as chaves e as URLs vivem em `app/helpdesk/config.py`. Quando um provider cai, as duas features que dependem dele caem juntas, sem fallback (ver o diagnóstico abaixo).
+O helpdesk FastAPI usa capacidades lógicas através do LiteLLM Proxy. O único componente que chama o serviço é `app/helpdesk/gateway.py`; somente `main.py` compõe o adaptador. Se o provider primário cair, a app tenta o large equivalente do outro provider; esgotados ambos, F1–F3 podem usar mini e F4 falha explicitamente. F1 e F4 são síncronos, F2 usa SSE e F3 cria um job local. A v1 tinha SDKs, credenciais e modelos físicos acoplados às features; o diagnóstico histórico segue abaixo.
 
 ## Diagnóstico da v1
 
@@ -103,7 +103,7 @@ Evidência para a futura decisão de fallback com modelo fraco (1.000 tickets re
 | `suggest` | Mesmo padrão, porém mais curto: 1.066 caracteres e 267 tokens, contra 2.424 e 606 (12 contra 25 parágrafos) |
 | `extract` | **Degrada:** 306 de 1.000 saídas diferem do `large` (30,6%). O `order_number` sai errado em 137 tickets (13,7%), exatamente os que citam "nota fiscal NNNNNN" antes do pedido, porque o `mini` pega o primeiro número de 6 dígitos. O `product` vem sempre `null` (o `large` achou produto em 195). O formato `#NNNNNN` continua válido, então a validação de `extraction.py:15` não detecta o erro |
 
-## Métrica de acoplamento da v1
+## Métrica de acoplamento
 
 O script em [`metrics/measure.py`](metrics/measure.py) analisa a árvore sintática, sem importar nem executar a aplicação. Cada `.py`, inclusive em subpastas e exceto `__init__.py`, é um componente identificado pelo caminho pontuado a partir de `helpdesk`. Uma aresta conta uma única vez por par de módulos distintos, mesmo com vários imports; imports relativos e absolutos são resolvidos apenas entre os componentes encontrados. Imports externos, indiretos, dinâmicos, autorreferências e código em `__init__.py` não entram. Todas as declarações de classe são contadas, inclusive aninhadas; uma classe é abstrata nesta régua quando herda diretamente `typing.Protocol` ou `abc.ABC`, inclusive com alias ou parâmetro genérico.
 
@@ -133,11 +133,35 @@ python -m unittest discover -s metrics -p "test_*.py" -v
 
 O script sempre grava `metrics/results/<nome>.csv` e `.svg` na própria main, não no checkout medido. O teste versionado usa fixtures temporárias fora do repositório: subpastas, imports relativos subindo níveis e absolutos, `from helpdesk import config`, duplicação e autorreferência, `Protocol` e `ABC` com aliases, módulos sem classes e isolados, precisão e saída vazia. `v1-coupled-check` é um resultado local de comparação, não o baseline versionado.
 
-### Proposta para a próxima etapa
+### Leitura das três versões
 
-As quatro features foram migradas sem fallback. A métrica e a única exceção justificada estão no [plano](docs/refactoring-plan.md) e no [ADR](docs/adr/0001-metrica-acoplamento.md); o [CSV v2](metrics/results/v2-decoupled.csv) e o [gráfico v2](metrics/results/v2-decoupled.svg) usam a mesma régua.
+- [v1](metrics/results/v1-coupled.svg): `config`, `schemas` e `llm` na zona de dor; `tickets` na borda.
+- [v2](metrics/results/v2-decoupled.svg): `config` e `llm` eliminados; `gateway` e `ticket_file` na borda por dependerem de suas portas. Só `schemas` permanece na zona de dor.
+- [main](metrics/results/main.svg): `jobs` tem Ca=1, Ce=4, I=0,80, A=0, D=0,20; a única exceção continua `schemas`, contrato HTTP concreto e estável justificado no [ADR 0001](docs/adr/0001-metrica-acoplamento.md).
 
-## Governança e fallback na main
+Reproduzir a main e conferir o CSV versionado:
+
+```sh
+python metrics/measure.py app/helpdesk main-check
+python -c "from pathlib import Path; import subprocess; assert Path('metrics/results/main-check.csv').read_bytes() == subprocess.check_output(['git','show','HEAD:metrics/results/main.csv']); print('main idêntica')"
+```
+
+## Tabela de capacidades
+
+Cada coluna física é configurada em `gateway/config.yaml`; a app conhece apenas os aliases. Em falhas transitórias há **no máximo duas tentativas por destino**; 429 de governança não aciona fallback.
+
+| Feature e alias | Primário | Fallback técnico | Fraco | Máximo por destino |
+|---|---|---|---|---|
+| F1 `classification` | `gpt-fake-large` | `claude-fake-large` | `gpt-fake-mini` | 2 |
+| F2 `suggestion` | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini`, rascunho | 2 |
+| F3 `topics` | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini`, por lote | 2 |
+| F4 `extraction` | `gpt-fake-large` | `claude-fake-large` | proibido | 2 |
+
+## Tabela de fallback por feature
+
+Sem ambos os modelos large, F1 responde JSON 200 pelo mini; F2 responde SSE 200 pelo mini ou `event: error` se já houve interrupção parcial; F3 responde 202 e, se o mini completar, 303 para o resultado JSON; F4 retorna 503 `{"detail":"Capacidade de IA indisponível"}`. Essas decisões e amostras estão no [ADR 0003](docs/adr/0003-politica-fallback.md).
+
+## Roteiro de governança
 
 O [ADR de banco](docs/adr/0002-banco-governanca.md) justifica PostgreSQL exigido pelas virtual keys. O gateway cobra por token conforme a tabela do provider: GPT large US$ 2,50/10,00 e mini 0,15/0,60; Claude large 3,00/15,00 e mini 0,80/4,00 por milhão de tokens de entrada/saída. A contabilização é assíncrona; o teto não é uma garantia exata sob concorrência.
 
@@ -168,7 +192,7 @@ python gateway/switch_model_demo.py
 
 O roteiro altera temporariamente o modelo primário de classificação e seus preços no YAML, reinicia só o gateway, confirma `gpt-fake-mini` em `/admin/calls` e compara ID e horário de início da app. Por fim restaura a configuração e reinicia o gateway; não faz rebuild nem reinicia a app. Execute isoladamente: ele altera o estado global de falhas e chamadas do provider.
 
-## Modos de execução
+## Fluxos por feature
 
 O [ADR único](docs/adr/0004-modos-execucao.md) registra F1 e F4 síncronos, F2 em streaming e F3 assíncrono. Os tempos abaixo foram medidos pela borda local com provider normal; variam com a máquina.
 
@@ -177,6 +201,21 @@ O [ADR único](docs/adr/0004-modos-execucao.md) registra F1 e F4 síncronos, F2 
 - F3: `POST /reports/topics` devolve 202 com `Location` e `Retry-After`; consultar o endereço até 303 para `/result`, ou estado `failed` com motivo. O mês 2026-08-01 a 2026-08-31 aceitou em menos de 1 s e terminou com 5.000 tickets e 34 chamadas produtoras. Com ambos providers em 500, novo job chegou a `failed` em 2,91 s. Estado e fila são em memória, locais a um processo e perdidos no reinício.
 
 A métrica atual é [main.csv](metrics/results/main.csv), com [gráfico](metrics/results/main.svg); só `schemas` permanece na zona de dor e é exceção documentada.
+
+### Comandos de consumo pela borda
+
+```sh
+curl -sS http://localhost:8000/tickets/classification -H 'Content-Type: application/json' -d '{"ticket_id":"T1","text":"Meu pedido #481516 não chegou"}'
+curl -sSN http://localhost:8000/tickets/reply-suggestion -H 'Content-Type: application/json' -d '{"ticket_id":"T2","text":"Meu pedido não chegou"}'
+curl -sS http://localhost:8000/tickets/extraction -H 'Content-Type: application/json' -d '{"ticket_id":"T4","text":"Pedido #481516"}'
+curl -sS -D headers.txt -o report-job.json http://localhost:8000/reports/topics -H 'Content-Type: application/json' -d '{"start":"2026-08-01","end":"2026-08-31"}'
+```
+
+A última resposta traz `Location: /reports/topics/<id>` e `Retry-After: 1`; consulte com `curl -i http://localhost:8000/reports/topics/<id>` substituindo `<id>` pelo recebido. Quando responder 303, consulte o endereço em `Location` com `curl -i http://localhost:8000/reports/topics/<id>/result`. Enquanto executa, o status 200 informa progresso ou falha. Os placeholders não são literais de shell.
+
+## Troca de modelo
+
+Em `gateway/config.yaml`, altere o campo `model` e os preços do alias, depois `docker compose restart gateway`. Para prova automatizada, restauração incluída: `python gateway/switch_model_demo.py`. O script verifica `/admin/calls` e identidade e início da app.
 
 ## Como rodar
 
@@ -192,7 +231,7 @@ O `--wait` aguarda `gateway-db`, `provider-fake`, `gateway`, `app` e `edge`. Par
 
 ### Testes de caracterização
 
-A suíte fica em `tests/characterization/` e exercita as quatro features pela borda `localhost:8000`, fixando o corpo das respostas da v1. Ela usa `pytest` e `httpx` e precisa do ambiente acima no ar, com o provider-fake em modo normal. A cada teste, ela chama `POST /admin/reset` no provider-fake (que também limpa o registro de `/admin/calls`), então não depende da ordem de execução.
+A suíte fica em `tests/characterization/` e exercita as quatro features pela borda `localhost:8000`, preservando os resultados funcionais e os contratos atuais. Ela usa `pytest` e `httpx` e precisa do ambiente acima no ar, com o provider-fake em modo normal. A cada teste, ela chama `POST /admin/reset` no provider-fake (que também limpa o registro de `/admin/calls`), então não depende da ordem de execução.
 
 Comando único, a partir da raiz do repositório:
 
@@ -225,4 +264,15 @@ O que a suíte fixa, por feature:
 | `test_provider_failure.py` | Falhas por feature, timeouts, erro de stream e job failed | Fallback, erro terminal SSE, `failed` de job e timeouts de F1/F4 abaixo de 15 s |
 | `test_health.py` | 1 | `GET /health` pela borda |
 
-Os valores esperados de F2 e F3 ficam em `tests/characterization/expected/`.
+Os valores esperados de F2 e F3 ficam em `tests/characterization/expected/`. Não executar a suíte em paralelo com outros cenários: os testes resetam o estado compartilhado do simulador.
+
+## Mapa de decisões
+
+| ADR | Nível | Decisão |
+|---|---|---|
+| [0001](docs/adr/0001-metrica-acoplamento.md) | software | Métrica e única exceção `schemas` |
+| [0002](docs/adr/0002-banco-governanca.md) | solução | PostgreSQL para virtual keys e orçamento |
+| [0003](docs/adr/0003-politica-fallback.md) | solução | Fallback técnico e mini por feature |
+| [0004](docs/adr/0004-modos-execucao.md) | solução | Modos de execução e jobs locais |
+| [0005](docs/adr/0005-posicao-gateway.md) | corporativa | Posição e escolha do gateway |
+| [0006](docs/adr/0006-capacidades-logicas.md) | software | Aliases e mapeamento físico |
